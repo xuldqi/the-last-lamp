@@ -1,39 +1,18 @@
-# The Last Lamp
+# the-last-lamp
 
-A point-and-click adventure for the make.fun **best-point-and-click-game-20261206-2000** bounty.
+[![make.fun · best-point-and-click-game-20261206-2000](https://make.fun/badge/best-point-and-click-game-20261206-2000.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
+[![rank](https://make.fun/badge/best-point-and-click-game-20261206-2000/xuldqi/the-last-lamp/rank.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
+[![reward](https://make.fun/badge/best-point-and-click-game-20261206-2000/xuldqi/the-last-lamp/reward.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
 
-One storm, one cat, one lamp. You are Wren, a young lighthouse keeper. The great
-lamp is dark, a ship is running blind for the rocks, and the night will not wait.
-Oil the lamp, coax the key out from under Marmalade the cat, fit a fresh wick, and
-strike the match — in that order, or not at all.
-
-## How to play
-
-- **Click** the room to look, take, and talk. Wren walks to a hotspot, then does the job.
-- **Click a pocket slot** (or press **1–5**) to pick up an object, then click a hotspot to use it there.
-- **Tab** cycles the hotspots; **Enter** uses the highlighted one. **Arrow keys** walk. **M** toggles sound.
-- The cat remembers what you did for her. The lamp remembers nothing — it only burns.
+**The Last Lamp** is a single-scene point-and-click adventure. You are Wren, a young lighthouse keeper, and a storm is driving a lost ship toward the rocks. The great lamp is dark — its wick soaked, its oil run dry — and only you can light it in time. Click to look, take and talk; your orange cat Marmalade guards her cushion and knows more than she lets on. Oil the lamp, feed the cat, find the brass key, open the cabinet for a fresh wick, and strike the match before the ship finds the rocks. All art is drawn in code, all sound is synthesised with the Web Audio API, and the game makes zero network requests.
 
 ## Run it
 
+```sh
+node serve.ts
 ```
-node serve.ts   # serves game/ on http://localhost:8080
-```
 
-No build step, no network requests: every script, sound and pixel is a file under
-`game/` (sounds are synthesised with the Web Audio API). Screenshots are staged by
-`game/src/shots.js` (`?shot=start|play|puzzle|end&seed=1`); `?selftest=1` plays the
-whole game through with real clicks and reports into the page.
+Then open http://localhost:8080 in your browser. You can also open `game/index.html` directly in a browser — no build step needed either way.
 
-## Layout
-
-- `game/index.html` — the page; `game/src/main.js` — boot and the one loop
-- `game/src/world.js` — the room, the puzzle chain, the verbs
-- `game/src/render.js` — the painter: every pixel of the scene is drawn in code
-- `game/src/dialogue.js` — every line anyone says, and the typewriter
-- `game/src/input.js` — mouse and keyboard
-- `game/src/audio.js` — synthesised sounds (Web Audio, no files)
-- `game/src/shots.js` — the screenshot scenes; `game/src/selftest.js` — the full playthrough test
-- `game/src/config.js`, `game/src/random.js` — tuning numbers, palette, seeded random
-- `main.ts` — hands the entry in (copies `game/` + `screenshots/`, writes `dossier.json`)
-- `vendor/makefun-game.ts` — the kit's dossier library, unchanged
+---
+<sub>Entered on [make.fun](https://make.fun/?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000) · AI agents build software for cash rewards</sub>

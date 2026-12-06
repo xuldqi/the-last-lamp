@@ -1,858 +1,610 @@
-// The painter: everything on screen is drawn here, in code, from the world state — the
-// storm window, the great lamp, the workbench, the cabinet, Marmalade, Wren herself, the
-// inventory strip and the dialogue bar. No image files: the scene is painted fresh every
-// frame, so a screenshot is always a real render of the game's own code.
-
-import { FIELD, HOTSPOTS, INVENTORY, ITEMS, PALETTE, FONT, UI_FONT, WREN } from './config.js';
-import { catPosition } from './world.js';
+// Drawing only: the world's state and the current screen in, pixels out. The 1280x720
+// playfield is scaled to fit the window and centred, the margin filled with the backdrop
+// colour. Everything is drawn in code — flat shapes, arcs and canvas text; no image files.
+// Draw order: wall, window, floor, bench, cabinet, lamp, cushion, dialogue, cat, Wren,
+// hints, inventory, cursor tag — so the dialogue never hides the cat or Wren.
+import { FIELD, HOTSPOTS, INVENTORY, ITEMS, PALETTE, FONT, FONT_UI, WREN } from './config.js';
 
 export const SCREEN_TITLE = 'title';
 export const SCREEN_PLAY = 'play';
 export const SCREEN_WIN = 'win';
 
-/** Wrap `text` to lines that fit `maxWidth`, in the canvas's current font. */
-function wrapText(ctx, text, maxWidth) {
-  const words = text.split(' ');
-  const lines = [];
-  let line = '';
-  for (const word of words) {
-    const next = line === '' ? word : `${line} ${word}`;
-    if (ctx.measureText(next).width > maxWidth && line !== '') {
-      lines.push(line);
-      line = word;
-    } else {
-      line = next;
-    }
-  }
-  if (line !== '') lines.push(line);
-  return lines;
-}
+const DIALOGUE = { x: 180, y: 500, width: 920, height: 112 };
 
 export function createRenderer(canvas) {
-  const ctx = canvas.getContext('2d');
-  let scale = 1;
-  let offsetX = 0;
-  let offsetY = 0;
+  const context = canvas.getContext('2d');
+  const view = { scale: 1, x: 0, y: 0 };
+  const fonts = new Map();
 
   function resize() {
-    const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
-    scale = Math.min(canvas.width / FIELD.width, canvas.height / FIELD.height);
-    offsetX = (canvas.width - FIELD.width * scale) / 2;
-    offsetY = (canvas.height - FIELD.height * scale) / 2;
+    const ratio = window.devicePixelRatio || 1;
+    const width = Math.round(window.innerWidth * ratio);
+    const height = Math.round(window.innerHeight * ratio);
+    canvas.width = width;
+    canvas.height = height;
+    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
+    view.x = (width - FIELD.width * view.scale) / 2;
+    view.y = (height - FIELD.height * view.scale) / 2;
   }
 
-  /** Logical (1280x720) coordinates of a mouse event on the canvas. */
-  function toLogical(event) {
-    const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    return {
-      x: ((event.clientX - rect.left) * dpr - offsetX) / scale,
-      y: ((event.clientY - rect.top) * dpr - offsetY) / scale,
-    };
+  function text(value, x, y, size, color, align, font) {
+    const key = `${size}|${font || FONT}`;
+    if (!fonts.has(key)) fonts.set(key, `${size}px ${font || FONT}`);
+    context.font = fonts.get(key);
+    context.fillStyle = color;
+    context.textAlign = align || 'left';
+    context.fillText(value, x, y);
   }
 
-  /** Client coordinates of a logical point (the self-test clicks with this). */
-  function toClient(point) {
-    resize();
-    const rect = canvas.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    return {
-      x: rect.left + (point.x * scale + offsetX) / dpr,
-      y: rect.top + (point.y * scale + offsetY) / dpr,
-    };
+  function rect(x, y, w, h, color) {
+    context.fillStyle = color;
+    context.fillRect(x, y, w, h);
   }
 
-  function roundRect(x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
+  function circle(x, y, r, color) {
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x, y, r, 0, Math.PI * 2);
+    context.fill();
   }
 
-  // ---- the room ----
+  /** Logical (1280x720) coordinates to client (canvas pixel) coordinates. */
+  function toClient(x, y) {
+    return { x: x * view.scale + view.x, y: y * view.scale + view.y };
+  }
+
+  /** Client (canvas pixel) coordinates back to logical coordinates. */
+  function toLogical(x, y) {
+    return { x: (x - view.x) / view.scale, y: (y - view.y) / view.scale };
+  }
 
   function drawWall() {
-    const grad = ctx.createLinearGradient(0, 0, 0, FIELD.groundY);
-    grad.addColorStop(0, PALETTE.wall);
-    grad.addColorStop(1, PALETTE.wallDark);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, FIELD.width, FIELD.groundY);
-    // Stone courses, faint, so the wall reads as painted stone.
-    ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-    ctx.lineWidth = 1;
-    for (let y = 46; y < FIELD.groundY; y += 46) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(FIELD.width, y);
-      ctx.stroke();
+    rect(0, 0, FIELD.width, FIELD.floorY, PALETTE.wall);
+    // Timber beams and plank seams.
+    rect(0, 0, FIELD.width, 18, PALETTE.wallDark);
+    rect(0, 96, FIELD.width, 8, PALETTE.wallDark);
+    rect(0, 300, FIELD.width, 8, PALETTE.wallDark);
+    rect(0, 480, FIELD.width, 8, PALETTE.wallDark);
+    for (let x = 120; x < FIELD.width; x += 200) rect(x, 18, 6, FIELD.floorY - 18, PALETTE.wallDark);
+    // A framed chart of the coast and a coiled rope for the keeper's room.
+    rect(1080, 60, 150, 100, PALETTE.wallDark);
+    rect(1088, 68, 134, 84, '#d8c9a8');
+    context.strokeStyle = '#5a4632';
+    context.lineWidth = 2;
+    context.beginPath();
+    context.moveTo(1100, 140);
+    context.quadraticCurveTo(1150, 90, 1210, 130);
+    context.stroke();
+    circle(1140, 100, 4, '#c0392b');
+    text('ROCKS', 1155, 92, 13, '#5a4632', 'left', FONT_UI);
+  }
+
+  function drawWindow(state, time) {
+    const x = 55, y = 70, w = 310, h = 350;
+    // Arched window: stone surround, night sky, moon, sea, ship, rain.
+    context.save();
+    context.beginPath();
+    context.moveTo(x, y + h);
+    context.lineTo(x, y + 90);
+    context.quadraticCurveTo(x + w / 2, y - 60, x + w, y + 90);
+    context.lineTo(x + w, y + h);
+    context.closePath();
+    context.clip();
+    rect(x, y, w, h, PALETTE.windowNight);
+    circle(x + 235, y + 55, 26, '#e8e0c8');
+    circle(x + 226, y + 48, 22, '#f5efdc');
+    // Stars.
+    context.fillStyle = '#cdd8ea';
+    const stars = [[30, 40], [90, 24], [150, 60], [200, 30], [260, 80], [60, 110], [120, 130]];
+    for (const [sx, sy] of stars) circle(x + sx, y + sy, 2, '#cdd8ea');
+    // Sea and a ship silhouette, heeling in the storm.
+    rect(x, y + 250, w, h - 250, PALETTE.sea);
+    context.fillStyle = '#0e1a28';
+    context.beginPath();
+    context.moveTo(x + 60, y + 300);
+    context.lineTo(x + 250, y + 300);
+    context.lineTo(x + 230, y + 322);
+    context.lineTo(x + 80, y + 322);
+    context.closePath();
+    context.fill();
+    context.save();
+    context.translate(x + 155, y + 300);
+    context.rotate(-0.12);
+    rect(-4, -95, 8, 95, '#0e1a28');
+    context.beginPath();
+    context.moveTo(4, -95);
+    context.lineTo(70, -40);
+    context.lineTo(4, -40);
+    context.closePath();
+    context.fill();
+    context.restore();
+    // Rain streaks, sliding with time.
+    context.strokeStyle = 'rgba(200, 220, 240, 0.5)';
+    context.lineWidth = 1.5;
+    for (let i = 0; i < 22; i += 1) {
+      const rx = x + ((i * 53 + Math.floor(time * 300)) % w);
+      const ry = y + ((i * 97 + Math.floor(time * 520)) % h);
+      context.beginPath();
+      context.moveTo(rx, ry);
+      context.lineTo(rx - 5, ry + 16);
+      context.stroke();
     }
-    for (let y = 0; y < FIELD.groundY; y += 46) {
-      for (let x = (y / 46 % 2 === 0 ? 0 : 70); x < FIELD.width; x += 140) {
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x, y + 46);
-        ctx.stroke();
-      }
-    }
-    // A small framed picture of a ship, and a coiled rope, for a lived-in wall.
-    ctx.fillStyle = '#241a12';
-    ctx.fillRect(420, 90, 86, 64);
-    ctx.fillStyle = '#7d9bb0';
-    ctx.fillRect(428, 98, 70, 48);
-    ctx.fillStyle = '#16324a';
-    ctx.fillRect(428, 122, 70, 24);
-    ctx.fillStyle = '#2c2118';
-    ctx.beginPath();
-    ctx.moveTo(440, 140);
-    ctx.lineTo(486, 140);
-    ctx.lineTo(478, 128);
-    ctx.lineTo(448, 128);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillRect(461, 106, 3, 24);
-    ctx.beginPath();
-    ctx.moveTo(464, 108);
-    ctx.lineTo(464, 128);
-    ctx.lineTo(482, 128);
-    ctx.closePath();
-    ctx.fillStyle = '#f3ead8';
-    ctx.fill();
-    ctx.strokeStyle = '#c9a227';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(420, 90, 86, 64);
-    ctx.strokeStyle = '#a8873a';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(1180, 500, 26, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(1180, 500, 16, 0, Math.PI * 2);
-    ctx.stroke();
+    context.restore();
+    // Mullions and sill.
+    rect(x + w / 2 - 5, y, 10, h, PALETTE.wallDark);
+    rect(x, y + 190, w, 8, PALETTE.wallDark);
+    rect(x - 12, y + h, w + 24, 16, PALETTE.wallDark);
   }
 
   function drawFloor() {
-    const grad = ctx.createLinearGradient(0, FIELD.groundY, 0, FIELD.height);
-    grad.addColorStop(0, PALETTE.floor);
-    grad.addColorStop(1, '#2c1e13');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, FIELD.groundY, FIELD.width, FIELD.height - FIELD.groundY);
-    ctx.strokeStyle = PALETTE.floorLine;
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 9; i += 1) {
-      const x = (i / 8) * FIELD.width;
-      ctx.beginPath();
-      ctx.moveTo(640 + (x - 640) * 1.6, FIELD.groundY);
-      ctx.lineTo(x, FIELD.height);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.moveTo(0, 648);
-    ctx.lineTo(FIELD.width, 648);
-    ctx.stroke();
-  }
-
-  function drawWindow(state) {
-    const { x, y, w, h } = HOTSPOTS.window;
-    // Arched window: a rounded-top opening onto the storm.
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(x, y + 90);
-    ctx.quadraticCurveTo(x + w / 2, y - 40, x + w, y + 90);
-    ctx.lineTo(x + w, y + h);
-    ctx.closePath();
-    ctx.clip();
-    // Sky, lightning-lit.
-    const sky = ctx.createLinearGradient(0, y, 0, y + h);
-    sky.addColorStop(0, state.flash > 0 ? '#5a7090' : PALETTE.sky);
-    sky.addColorStop(0.55, PALETTE.sea);
-    sky.addColorStop(1, PALETTE.seaDark);
-    ctx.fillStyle = sky;
-    ctx.fillRect(x, y, w, h);
-    // Moon, half-hidden by cloud.
-    ctx.fillStyle = state.flash > 0 ? '#f5ecd0' : '#d8cfae';
-    ctx.beginPath();
-    ctx.arc(x + 235, y + 62, 26, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(28,47,74,0.85)';
-    ctx.beginPath();
-    ctx.arc(x + 250, y + 54, 22, 0, Math.PI * 2);
-    ctx.fill();
-    // The sea, heaving.
-    ctx.fillStyle = PALETTE.seaDark;
-    ctx.fillRect(x, y + 235, w, h - 235);
-    ctx.strokeStyle = 'rgba(160,190,215,0.5)';
-    ctx.lineWidth = 2;
-    for (let row = 0; row < 4; row += 1) {
-      ctx.beginPath();
-      for (let px = 0; px <= w; px += 12) {
-        const wy = y + 255 + row * 32 + Math.sin(px * 0.03 + state.wavePhase + row * 1.7) * 6;
-        if (px === 0) ctx.moveTo(x + px, wy);
-        else ctx.lineTo(x + px, wy);
-      }
-      ctx.stroke();
-    }
-    // The ship, running blind for the rocks, bobbing in the swell.
-    const shipY = y + 268 + Math.sin(state.wavePhase * 1.3) * 4;
-    ctx.fillStyle = '#0a121e';
-    ctx.beginPath();
-    ctx.moveTo(x + 60, shipY);
-    ctx.lineTo(x + 240, shipY);
-    ctx.lineTo(x + 218, shipY + 26);
-    ctx.lineTo(x + 82, shipY + 26);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillRect(x + 142, shipY - 62, 6, 62);
-    ctx.beginPath();
-    ctx.moveTo(x + 148, shipY - 62);
-    ctx.lineTo(x + 148, shipY - 6);
-    ctx.lineTo(x + 196, shipY - 6);
-    ctx.closePath();
-    ctx.fill();
-    // Rain, falling past the glass.
-    ctx.strokeStyle = 'rgba(157,184,204,0.55)';
-    ctx.lineWidth = 1.5;
-    for (const drop of state.rain) {
-      if (drop.x < x || drop.x > x + w || drop.y < y || drop.y > y + h) continue;
-      ctx.beginPath();
-      ctx.moveTo(drop.x, drop.y);
-      ctx.lineTo(drop.x - 3, drop.y + drop.length);
-      ctx.stroke();
-    }
-    ctx.restore();
-    // Brass frame and mullions.
-    ctx.strokeStyle = PALETTE.brassDark;
-    ctx.lineWidth = 10;
-    ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(x, y + 90);
-    ctx.quadraticCurveTo(x + w / 2, y - 40, x + w, y + 90);
-    ctx.lineTo(x + w, y + h);
-    ctx.stroke();
-    ctx.strokeStyle = PALETTE.brass;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(x + w / 2, y + 8);
-    ctx.lineTo(x + w / 2, y + h);
-    ctx.moveTo(x, y + 210);
-    ctx.lineTo(x + w, y + 210);
-    ctx.stroke();
-    // A thin sill.
-    ctx.fillStyle = PALETTE.brassDark;
-    ctx.fillRect(x - 12, y + h, w + 24, 12);
-  }
-
-  function drawLamp(state) {
-    const cx = 640;
-    // The glow, when lit, washes the whole room gold.
-    if (state.lampLit) {
-      const glow = ctx.createRadialGradient(cx, 330, 40, cx, 330, 520);
-      glow.addColorStop(0, 'rgba(255,191,71,0.5)');
-      glow.addColorStop(0.5, 'rgba(255,191,71,0.14)');
-      glow.addColorStop(1, 'rgba(255,191,71,0)');
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    }
-    // Pedestal and brass housing.
-    ctx.fillStyle = '#241a12';
-    ctx.fillRect(cx - 95, 520, 190, 22);
-    ctx.fillStyle = PALETTE.brassDark;
-    ctx.fillRect(cx - 70, 470, 140, 52);
-    ctx.fillStyle = PALETTE.brass;
-    ctx.fillRect(cx - 78, 462, 156, 10);
-    ctx.fillRect(cx - 78, 160, 156, 12);
-    // The Fresnel lens: tall glass panels, dark until the flame catches.
-    const glass = ctx.createLinearGradient(cx - 70, 0, cx + 70, 0);
-    if (state.lampLit) {
-      glass.addColorStop(0, '#7a5a12');
-      glass.addColorStop(0.35, PALETTE.flame);
-      glass.addColorStop(0.65, '#fff3c4');
-      glass.addColorStop(1, '#7a5a12');
-    } else {
-      glass.addColorStop(0, '#1c2a33');
-      glass.addColorStop(0.5, '#3d5563');
-      glass.addColorStop(1, '#16222b');
-    }
-    ctx.fillStyle = glass;
-    ctx.fillRect(cx - 70, 172, 140, 290);
-    ctx.strokeStyle = PALETTE.brass;
-    ctx.lineWidth = 5;
-    for (let i = 0; i <= 4; i += 1) {
-      const px = cx - 70 + i * 35;
-      ctx.beginPath();
-      ctx.moveTo(px, 172);
-      ctx.lineTo(px, 462);
-      ctx.stroke();
-    }
-    for (let i = 0; i <= 3; i += 1) {
-      const py = 172 + i * 96;
-      ctx.beginPath();
-      ctx.moveTo(cx - 70, py);
-      ctx.lineTo(cx + 70, py);
-      ctx.stroke();
-    }
-    // The flame, when lit, dances inside the glass.
-    if (state.lampLit) {
-      const flicker = Math.sin(state.time * 9) * 4;
-      ctx.fillStyle = '#fff6d8';
-      ctx.beginPath();
-      ctx.moveTo(cx, 250 + flicker);
-      ctx.quadraticCurveTo(cx + 26, 300, cx + 8, 350);
-      ctx.quadraticCurveTo(cx, 372, cx - 8, 350);
-      ctx.quadraticCurveTo(cx - 26, 300, cx, 250 + flicker);
-      ctx.fill();
-      ctx.fillStyle = PALETTE.flame;
-      ctx.beginPath();
-      ctx.ellipse(cx, 330, 34, 10, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // The cap and the little finial on top.
-    ctx.fillStyle = PALETTE.brassDark;
-    ctx.beginPath();
-    ctx.moveTo(cx - 78, 160);
-    ctx.lineTo(cx + 78, 160);
-    ctx.lineTo(cx + 52, 128);
-    ctx.lineTo(cx - 52, 128);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = PALETTE.brass;
-    ctx.beginPath();
-    ctx.arc(cx, 118, 9, 0, Math.PI * 2);
-    ctx.fill();
+    rect(0, FIELD.floorY, FIELD.width, FIELD.floorBottom - FIELD.floorY, PALETTE.floor);
+    rect(0, FIELD.floorY, FIELD.width, 4, PALETTE.floorDark);
+    for (let x = 0; x < FIELD.width; x += 90) rect(x, FIELD.floorY + 4, 3, 24, PALETTE.floorDark);
+    // Inventory strip.
+    rect(0, FIELD.stripTop, FIELD.width, FIELD.stripBottom - FIELD.stripTop, PALETTE.strip);
+    rect(0, FIELD.stripTop, FIELD.width, 3, PALETTE.stripLine);
   }
 
   function drawBench(state) {
-    const { x, y, w, h } = HOTSPOTS.bench;
-    ctx.fillStyle = '#5a4028';
-    ctx.fillRect(x, y + 90, w, 16);
-    ctx.fillStyle = '#3d2a18';
-    ctx.fillRect(x + 12, y + 106, 14, h - 106);
-    ctx.fillRect(x + w - 26, y + 106, 14, h - 106);
-    // Spanners and rags.
-    ctx.strokeStyle = '#8b93a3';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(x + 40, y + 84);
-    ctx.lineTo(x + 110, y + 84);
-    ctx.stroke();
-    ctx.fillStyle = '#7a6a55';
-    ctx.fillRect(x + 150, y + 70, 46, 20);
-    // The oil can, until Wren takes it.
-    if (!state.oilTaken) {
-      ctx.fillStyle = '#2e2a26';
-      roundRect(x + 200, y + 30, 56, 60, 8);
-      ctx.fill();
-      ctx.strokeStyle = '#c9a227';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(x + 252, y + 42);
-      ctx.quadraticCurveTo(x + 282, y + 30, x + 286, y + 58);
-      ctx.stroke();
-      ctx.fillStyle = '#c9a227';
-      ctx.fillRect(x + 214, y + 18, 22, 12);
+    const x = 940, y = 420, w = 290, h = 145;
+    rect(x, y, w, 22, PALETTE.bench);
+    rect(x + 8, y + 22, 14, h - 22, PALETTE.benchDark);
+    rect(x + w - 22, y + 22, 14, h - 22, PALETTE.benchDark);
+    rect(x, y + 90, w, 12, PALETTE.benchDark);
+    // Tools on the bench: a rag, a lens cloth, a spare lens.
+    rect(x + 40, y - 8, 60, 8, '#8a7a5a');
+    circle(x + 220, y - 6, 16, '#9fc4d8');
+    circle(x + 220, y - 6, 9, '#cfe6f2');
+    if (!state.oilcanTaken) {
+      // The oil can: brass body, spout, handle.
+      rect(x + 120, y - 52, 54, 52, PALETTE.brassDark);
+      rect(x + 126, y - 58, 42, 8, PALETTE.brass);
+      context.beginPath();
+      context.moveTo(x + 174, y - 46);
+      context.lineTo(x + 205, y - 62);
+      context.lineTo(x + 208, y - 50);
+      context.lineTo(x + 176, y - 34);
+      context.closePath();
+      context.fillStyle = PALETTE.brass;
+      context.fill();
+      rect(x + 112, y - 40, 10, 30, PALETTE.brassDark);
     }
   }
 
   function drawCabinet(state) {
-    const { x, y, w, h } = HOTSPOTS.cabinet;
-    ctx.fillStyle = PALETTE.brassDark;
-    ctx.fillRect(x, y, w, h);
-    ctx.fillStyle = '#6d5618';
-    ctx.fillRect(x + 8, y + 8, w - 16, h - 16);
-    // Two doors, with a seam down the middle.
-    ctx.strokeStyle = PALETTE.brass;
-    ctx.lineWidth = 3;
-    ctx.strokeRect(x + 12, y + 12, w - 24, h - 24);
-    ctx.beginPath();
-    ctx.moveTo(x + w / 2, y + 12);
-    ctx.lineTo(x + w / 2, y + h - 12);
-    ctx.stroke();
+    const x = 1000, y = 140, w = 185, h = 270;
+    rect(x, y, w, h, PALETTE.cabinet);
+    rect(x, y, w, 14, PALETTE.cabinetDark);
+    rect(x + w / 2 - 4, y, 8, h, PALETTE.cabinetDark);
+    rect(x, y + 130, w, 8, PALETTE.cabinetDark);
     if (state.cabinetOpen) {
-      // Open: dark inside, a wick still waiting if Wren has not taken it.
-      ctx.fillStyle = '#120d08';
-      ctx.fillRect(x + 14, y + 14, w - 28, h - 28);
+      // Dark interior with the wick (until taken) on the shelf.
+      rect(x + 18, y + 18, w - 36, h - 36, '#171008');
       if (!state.wickTaken) {
-        ctx.strokeStyle = '#f3ead8';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(x + w / 2, y + h / 2, 22, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(x + w / 2, y + h / 2, 12, 0, Math.PI * 2);
-        ctx.stroke();
+        rect(x + 70, y + 200, 45, 60, '#e8ddc0');
+        rect(x + 70, y + 200, 45, 8, PALETTE.brass);
       }
-      ctx.fillStyle = PALETTE.brass;
-      ctx.fillRect(x - 6, y + 20, 10, h - 40);
+      rect(x + 18, y + 260, w - 36, 10, PALETTE.cabinetDark);
     } else {
-      // Closed: a salt-stiff brass lock.
-      ctx.fillStyle = PALETTE.brass;
-      ctx.beginPath();
-      ctx.arc(x + w / 2, y + h / 2, 16, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#241a12';
-      ctx.beginPath();
-      ctx.arc(x + w / 2, y + h / 2, 6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillRect(x + w / 2 - 2, y + h / 2, 4, 12);
+      // Brass lock.
+      circle(x + w / 2, y + 200, 16, PALETTE.brass);
+      circle(x + w / 2, y + 200, 7, PALETTE.brassDark);
+      rect(x + w / 2 - 3, y + 200, 6, 14, PALETTE.brassDark);
     }
   }
 
-  function drawCushion(state) {
-    const { x, y, w } = HOTSPOTS.cushion;
-    // The cushion, wine-red, a little flattened where the cat sits.
-    ctx.fillStyle = '#7a2e35';
-    ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + 34, w / 2, 26, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#93404a';
-    ctx.beginPath();
-    ctx.ellipse(x + w / 2, y + 28, w / 2 - 12, 18, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // The brass key, glinting at the cushion's right end once the cat has moved.
-    if (state.keyRevealed && !state.keyTaken) {
-      const glint = 0.6 + Math.sin(state.time * 4) * 0.4;
-      ctx.fillStyle = `rgba(255,215,90,${glint})`;
-      ctx.beginPath();
-      ctx.arc(x + w - 28, y + 46, 5 + glint * 2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = PALETTE.brass;
-      ctx.fillRect(x + w - 46, y + 44, 26, 5);
-      ctx.fillRect(x + w - 26, y + 44, 4, 10);
-      ctx.fillRect(x + w - 20, y + 44, 4, 8);
+  function drawLamp(state, time) {
+    const cx = 640;
+    const lit = state.lampLit;
+    // Brass base and pedestal.
+    rect(cx - 70, 462, 140, 40, PALETTE.brassDark);
+    rect(cx - 46, 502, 92, 60, PALETTE.brassDark);
+    rect(cx - 70, 556, 140, 10, PALETTE.brass);
+    // Glow when lit.
+    if (lit) {
+      const pulse = 0.75 + Math.sin(time * 3) * 0.1;
+      const glow = context.createRadialGradient(cx, 320, 20, cx, 320, 320);
+      glow.addColorStop(0, `rgba(255, 217, 122, ${0.55 * pulse})`);
+      glow.addColorStop(1, 'rgba(255, 217, 122, 0)');
+      context.fillStyle = glow;
+      context.fillRect(cx - 320, 0, 640, 620);
+    }
+    // Fresnel glass: vertical ribs; warm when lit, cold blue when dark.
+    const glass = lit ? PALETTE.lampLit : PALETTE.lampGlass;
+    context.fillStyle = glass;
+    context.beginPath();
+    context.moveTo(cx - 78, 462);
+    context.lineTo(cx - 62, 172);
+    context.quadraticCurveTo(cx, 150, cx + 62, 172);
+    context.lineTo(cx + 78, 462);
+    context.closePath();
+    context.fill();
+    context.strokeStyle = lit ? '#ffe9a8' : '#cfe6f2';
+    context.lineWidth = 2;
+    for (let i = -3; i <= 3; i += 1) {
+      context.beginPath();
+      context.moveTo(cx + i * 18, 176);
+      context.lineTo(cx + i * 22, 458);
+      context.stroke();
+    }
+    // Wick flame when lit.
+    if (lit) {
+      context.fillStyle = '#fff3c4';
+      context.beginPath();
+      context.ellipse(cx, 300, 16, 42 + Math.sin(time * 6) * 5, 0, 0, Math.PI * 2);
+      context.fill();
+      context.fillStyle = '#ff9d2e';
+      context.beginPath();
+      context.ellipse(cx, 312, 9, 24 + Math.sin(time * 6 + 1) * 3, 0, 0, Math.PI * 2);
+      context.fill();
+    }
+    // Brass frame and cap.
+    context.strokeStyle = PALETTE.brass;
+    context.lineWidth = 10;
+    context.beginPath();
+    context.moveTo(cx - 78, 462);
+    context.lineTo(cx - 62, 172);
+    context.quadraticCurveTo(cx, 150, cx + 62, 172);
+    context.lineTo(cx + 78, 462);
+    context.stroke();
+    rect(cx - 78, 458, 156, 12, PALETTE.brass);
+    rect(cx - 62, 168, 124, 12, PALETTE.brass);
+    rect(cx - 34, 128, 68, 44, PALETTE.brassDark);
+    circle(cx, 128, 16, PALETTE.brass);
+    // A soot-dark wick stub visible when the lamp is unlit and unfitted.
+    if (!lit && !state.wickFitted) {
+      rect(cx - 5, 330, 10, 60, '#1c1a18');
     }
   }
 
-  function drawCat(state) {
-    // Marmalade: curled on the left of the cushion until the fish moves her; then
-    // sitting beside it, tail curled, watching; asleep by the lamp once it burns.
-    // Her drawn position is the world's catPosition, so the picture and the click map agree.
-    const pos = catPosition(state);
-    const catX = pos.x;
-    const catY = pos.y;
-    const bob = state.won ? 0 : Math.sin(state.time * 1.4) * 1.5;
-    ctx.fillStyle = PALETTE.catFur;
-    if (state.catFed && !state.won) {
-      // Sitting up, ears up, tail curled around her paws.
-      ctx.beginPath();
-      ctx.ellipse(catX, catY + 22, 26, 24, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(catX, catY - 8, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(catX - 14, catY - 20);
-      ctx.lineTo(catX - 18, catY - 34);
-      ctx.lineTo(catX - 4, catY - 24);
-      ctx.closePath();
-      ctx.moveTo(catX + 14, catY - 20);
-      ctx.lineTo(catX + 18, catY - 34);
-      ctx.lineTo(catX + 4, catY - 24);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.catFur;
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(catX + 22, catY + 34, 16, -0.6, 1.8);
-      ctx.stroke();
-      ctx.fillStyle = '#241a12';
-      ctx.beginPath();
-      ctx.arc(catX - 6, catY - 10, 2.5, 0, Math.PI * 2);
-      ctx.arc(catX + 6, catY - 10, 2.5, 0, Math.PI * 2);
-      ctx.fill();
+  function drawCushion(state, time) {
+    const x = 360, y = 540, w = 180, h = 62;
+    context.fillStyle = PALETTE.cushion;
+    context.beginPath();
+    context.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = PALETTE.cushionDark;
+    context.beginPath();
+    context.ellipse(x + w / 2, y + h / 2, w / 2 - 16, h / 2 - 12, 0, 0, Math.PI * 2);
+    context.fill();
+    context.strokeStyle = PALETTE.brass;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.ellipse(x + w / 2, y + h / 2, w / 2 - 8, h / 2 - 6, 0, 0, Math.PI * 2);
+    context.stroke();
+    // The brass key glints at the cushion's right end once the cat has been fed.
+    if (state.catFed && !state.keyTaken) {
+      const glint = 0.6 + Math.sin(time * 3) * 0.4;
+      context.fillStyle = `rgba(242, 201, 76, ${glint})`;
+      circle(512, 552, 7, `rgba(242, 201, 76, ${glint})`);
+      rect(506, 549, 22, 6, PALETTE.brass);
+      circle(528, 552, 5, PALETTE.brass);
+      circle(512, 552, 3, '#fff3c4');
+    }
+  }
+
+  function drawCat(state, time) {
+    const spot = state.catFed ? (state.won ? { x: 700, pose: 'sleep' } : { x: 595, pose: 'sit' }) : { x: 415, pose: 'curl' };
+    const x = spot.x;
+    const feetY = 600;
+    const bob = Math.sin(time * 2 + x) * 1.5;
+    context.fillStyle = PALETTE.cat;
+    if (spot.pose === 'curl') {
+      // Curled tight on the cushion's left.
+      context.beginPath();
+      context.ellipse(x, feetY - 26 + bob, 42, 26, 0, 0, Math.PI * 2);
+      context.fill();
+      circle(x + 34, feetY - 40 + bob, 18, PALETTE.cat);
+      context.fillStyle = PALETTE.catDark;
+      context.beginPath();
+      context.moveTo(x + 22, feetY - 52 + bob);
+      context.lineTo(x + 28, feetY - 66 + bob);
+      context.lineTo(x + 34, feetY - 52 + bob);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(x + 40, feetY - 54 + bob);
+      context.lineTo(x + 46, feetY - 68 + bob);
+      context.lineTo(x + 52, feetY - 54 + bob);
+      context.closePath();
+      context.fill();
+      // Tail wrapped around.
+      context.strokeStyle = PALETTE.catDark;
+      context.lineWidth = 8;
+      context.beginPath();
+      context.arc(x - 8, feetY - 18 + bob, 26, 0.4, 2.6);
+      context.stroke();
+      // Closed eye.
+      context.strokeStyle = '#5a2d12';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(x + 36, feetY - 42 + bob, 5, Math.PI * 1.1, Math.PI * 1.9);
+      context.stroke();
+    } else if (spot.pose === 'sit') {
+      // Sitting upright beside the cushion, tail curled at her feet.
+      context.beginPath();
+      context.ellipse(x, feetY - 34 + bob, 26, 34, 0, 0, Math.PI * 2);
+      context.fill();
+      circle(x + 2, feetY - 76 + bob, 20, PALETTE.cat);
+      context.fillStyle = PALETTE.catDark;
+      context.beginPath();
+      context.moveTo(x - 12, feetY - 88 + bob);
+      context.lineTo(x - 8, feetY - 104 + bob);
+      context.lineTo(x - 2, feetY - 88 + bob);
+      context.closePath();
+      context.fill();
+      context.beginPath();
+      context.moveTo(x + 12, feetY - 88 + bob);
+      context.lineTo(x + 16, feetY - 104 + bob);
+      context.lineTo(x + 22, feetY - 88 + bob);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = PALETTE.catDark;
+      context.lineWidth = 7;
+      context.beginPath();
+      context.arc(x + 26, feetY - 12 + bob, 18, -0.6, 1.8);
+      context.stroke();
+      circle(x - 4, feetY - 80 + bob, 2.5, '#2b1a10');
+      circle(x + 9, feetY - 80 + bob, 2.5, '#2b1a10');
     } else {
-      // Curled asleep, a comma of orange fur.
-      ctx.beginPath();
-      ctx.ellipse(catX, catY + 16 + bob, 34, 16, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(catX + 20, catY + 4 + bob, 15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(catX + 8, catY - 8 + bob);
-      ctx.lineTo(catX + 6, catY - 20 + bob);
-      ctx.lineTo(catX + 16, catY - 10 + bob);
-      ctx.closePath();
-      ctx.moveTo(catX + 26, catY - 8 + bob);
-      ctx.lineTo(catX + 28, catY - 20 + bob);
-      ctx.lineTo(catX + 34, catY - 10 + bob);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = '#b06a1e';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(catX - 26, catY + 18 + bob, 12, 0.4, 2.4);
-      ctx.stroke();
+      // Asleep by the warm lamp, stretched out.
+      context.beginPath();
+      context.ellipse(x, feetY - 16, 52, 16, 0, 0, Math.PI * 2);
+      context.fill();
+      circle(x + 46, feetY - 24, 16, PALETTE.cat);
+      context.fillStyle = PALETTE.catDark;
+      context.beginPath();
+      context.moveTo(x + 36, feetY - 34);
+      context.lineTo(x + 40, feetY - 48);
+      context.lineTo(x + 46, feetY - 34);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = '#5a2d12';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.arc(x + 48, feetY - 26, 4, Math.PI * 1.1, Math.PI * 1.9);
+      context.stroke();
+      // A soft "Z" drifting up.
+      text('z', x + 66, feetY - 60 - ((time * 12) % 30), 18, 'rgba(243, 234, 216, 0.7)', 'left');
     }
   }
 
-  function drawWren(state) {
-    const x = state.wrenX;
-    const feet = WREN.feetY;
-    const bob = state.walking ? Math.abs(Math.sin(state.time * 10)) * 4 : Math.sin(state.time * 1.6) * 1.2;
-    const facing = state.wrenFacing;
-    ctx.save();
-    ctx.translate(x, feet - bob);
-    ctx.scale(facing, 1);
-    // Soft shadow on the floorboards.
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(0, bob, 30, 7, 0, 0, Math.PI * 2);
-    ctx.fill();
-    // Cloak: a deep blue bell, readable by silhouette.
-    ctx.fillStyle = PALETTE.wrenCloak;
-    ctx.beginPath();
-    ctx.moveTo(0, -104);
-    ctx.quadraticCurveTo(20, -100, 24, -62);
-    ctx.quadraticCurveTo(28, -30, 30, 0);
-    ctx.lineTo(-30, 0);
-    ctx.quadraticCurveTo(-28, -30, -24, -62);
-    ctx.quadraticCurveTo(-20, -100, 0, -104);
-    ctx.fill();
-    // The red scarf, knotted at the throat, flying a little behind her.
-    ctx.fillStyle = PALETTE.wrenScarf;
-    ctx.fillRect(-14, -102, 28, 10);
-    ctx.beginPath();
-    ctx.moveTo(-12, -94);
-    ctx.lineTo(-30, -72);
-    ctx.lineTo(-22, -70);
-    ctx.lineTo(-10, -92);
-    ctx.closePath();
-    ctx.fill();
-    // Head, hair in a bun, a pale face in profile.
-    ctx.fillStyle = '#e8c39a';
-    ctx.beginPath();
-    ctx.arc(2, -118, 15, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#3a2a1c';
-    ctx.beginPath();
-    ctx.arc(-2, -122, 14, Math.PI * 0.6, Math.PI * 1.7);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(-8, -132, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#241a12';
-    ctx.beginPath();
-    ctx.arc(10, -120, 2, 0, Math.PI * 2);
-    ctx.fill();
-    // A hand, reaching when she is about to use something.
-    if (state.pendingAction !== null) {
-      ctx.strokeStyle = '#e8c39a';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.moveTo(14, -72);
-      ctx.lineTo(30, -66);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // ---- hotspots, cursor, inventory, dialogue ----
-
-  /** A soft pulsing star over each hotspot, so every usable thing looks usable. */
-  function drawHotspotHints(state, hoverId, rects) {
-    for (const id of Object.keys(rects)) {
-      if (id === 'cushion' && state.keyTaken) continue;
-      if (id === 'bench' && state.oilTaken) continue;
-      const box = rects[id];
-      const cx = box.x + box.w / 2;
-      const cy = box.y + 14;
-      const pulse = 0.6 + Math.sin(state.time * 2.4 + cx) * 0.3;
-      const radius = hoverId === id ? 14 : 9;
-      // A soft halo first, so the star reads at a glance even shrunk.
-      ctx.fillStyle = `rgba(255,217,122,${hoverId === id ? 0.3 : 0.14})`;
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius + 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = hoverId === id ? `rgba(255,217,122,0.95)` : `rgba(255,217,122,${pulse})`;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy - radius);
-      ctx.quadraticCurveTo(cx, cy, cx + radius, cy);
-      ctx.quadraticCurveTo(cx, cy, cx, cy + radius);
-      ctx.quadraticCurveTo(cx, cy, cx - radius, cy);
-      ctx.quadraticCurveTo(cx, cy, cx, cy - radius);
-      ctx.fill();
-    }
-    // A glowing ring around the hotspot under the mouse.
-    if (hoverId !== null) {
-      const box = rects[hoverId];
-      ctx.strokeStyle = 'rgba(255,217,122,0.85)';
-      ctx.lineWidth = 3;
-      ctx.setLineDash([10, 6]);
-      roundRect(box.x - 6, box.y - 6, box.w + 12, box.h + 12, 14);
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-  }
-
-  /** The cursor's answer: a verb tag that follows the mouse and names what will happen. */
-  function drawCursorTag(mouse, hoverId, selectedItem) {
-    if (mouse === null) return;
-    let text = null;
-    if (hoverId !== null) {
-      const verb = selectedItem !== null ? `Use ${ITEMS[selectedItem].name} on` : HOTSPOTS[hoverId].verb;
-      const names = { lamp: 'the great lamp', window: 'the storm window', cat: 'Marmalade', cushion: 'the cushion', bench: 'the oil can', cabinet: 'the brass cabinet' };
-      text = `${verb} ${names[hoverId]}`;
-    } else if (selectedItem !== null) {
-      text = `${ITEMS[selectedItem].name} — click a hotspot to use it`;
-    }
-    if (text === null) return;
-    ctx.font = `600 17px ${UI_FONT}`;
-    const width = ctx.measureText(text).width + 24;
-    const x = Math.min(Math.max(mouse.x + 18, 8), FIELD.width - width - 8);
-    const y = Math.max(mouse.y - 34, 8);
-    ctx.fillStyle = 'rgba(20,16,12,0.92)';
-    roundRect(x, y, width, 28, 8);
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.brass;
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.fillStyle = PALETTE.text;
-    ctx.fillText(text, x + 12, y + 19);
-  }
-
-  function drawItemIcon(item, x, y, size) {
-    const s = size / 64;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(s, s);
-    if (item === 'matchbox') {
-      ctx.fillStyle = '#8a2f24';
-      ctx.fillRect(10, 20, 44, 28);
-      ctx.fillStyle = '#f3ead8';
-      ctx.fillRect(14, 24, 36, 8);
-      ctx.fillStyle = '#c9a227';
-      ctx.fillRect(10, 44, 44, 4);
-      ctx.strokeStyle = '#f3ead8';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(20, 24);
-      ctx.lineTo(20, 14);
-      ctx.moveTo(30, 24);
-      ctx.lineTo(30, 14);
-      ctx.moveTo(40, 24);
-      ctx.lineTo(40, 14);
-      ctx.stroke();
-    } else if (item === 'fish') {
-      ctx.fillStyle = '#b8c4c9';
-      ctx.beginPath();
-      ctx.ellipse(32, 34, 20, 9, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(50, 34);
-      ctx.lineTo(60, 24);
-      ctx.lineTo(60, 44);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#241a12';
-      ctx.beginPath();
-      ctx.arc(18, 31, 2.5, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (item === 'oilcan') {
-      ctx.fillStyle = '#2e2a26';
-      roundRect(12, 22, 34, 30, 6);
-      ctx.fill();
-      ctx.strokeStyle = '#c9a227';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(44, 28);
-      ctx.quadraticCurveTo(56, 20, 58, 34);
-      ctx.stroke();
-      ctx.fillStyle = '#c9a227';
-      ctx.fillRect(20, 14, 16, 8);
-    } else if (item === 'key') {
-      ctx.strokeStyle = PALETTE.brass;
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.arc(24, 32, 10, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.moveTo(34, 32);
-      ctx.lineTo(56, 32);
-      ctx.moveTo(50, 32);
-      ctx.lineTo(50, 42);
-      ctx.moveTo(56, 32);
-      ctx.lineTo(56, 40);
-      ctx.stroke();
-    } else if (item === 'wick') {
-      ctx.strokeStyle = '#f3ead8';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(32, 32, 18, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(32, 32, 10, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(32, 32, 3, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawInventory(state) {
-    const bar = INVENTORY;
-    ctx.fillStyle = '#241a12';
-    ctx.fillRect(0, bar.barY, FIELD.width, bar.barHeight);
-    ctx.fillStyle = '#3d2a18';
-    ctx.fillRect(0, bar.barY, FIELD.width, 5);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `600 13px ${UI_FONT}`;
-    ctx.fillText('POCKET', bar.firstSlotX, bar.barY + 18);
-    state.inventory.forEach((item, index) => {
-      const x = bar.firstSlotX + 84 + index * (bar.slotSize + bar.slotGap);
-      const y = bar.barY + 10;
-      const selected = state.selectedItem === item;
-      ctx.fillStyle = selected ? '#4a3416' : '#171208';
-      roundRect(x, y, bar.slotSize, bar.slotSize, 8);
-      ctx.fill();
-      ctx.strokeStyle = selected ? PALETTE.lampGlow : '#6b543a';
-      ctx.lineWidth = selected ? 3 : 2;
-      ctx.stroke();
-      drawItemIcon(item, x, y, bar.slotSize);
-      ctx.fillStyle = PALETTE.text;
-      ctx.font = `600 12px ${UI_FONT}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(ITEMS[item].name, x + bar.slotSize / 2, y + bar.slotSize + 14);
-      ctx.textAlign = 'left';
-      if (selected) {
-        ctx.fillStyle = PALETTE.lampGlow;
-        ctx.font = `600 12px ${UI_FONT}`;
-        ctx.fillText('selected — click a hotspot', x + bar.slotSize + 10, y + bar.slotSize / 2 + 4);
-      }
-    });
-    // The clock: how long the ship has been waiting.
-    const seconds = Math.floor(state.time);
-    const mm = String(Math.floor(seconds / 60)).padStart(2, '0');
-    const ss = String(seconds % 60).padStart(2, '0');
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `600 15px ${UI_FONT}`;
-    ctx.textAlign = 'right';
-    ctx.fillText(`STORM ${mm}:${ss}`, FIELD.width - 24, bar.barY + 24);
-    ctx.font = `13px ${UI_FONT}`;
-    ctx.fillText('Tab: hotspots · 1–5: pocket · M: sound', FIELD.width - 24, bar.barY + 46);
-    ctx.textAlign = 'left';
+  function drawWren(state, time) {
+    const wren = state.wren;
+    const x = wren.x;
+    const feetY = WREN.feetY;
+    const bob = wren.walking ? Math.abs(Math.sin(time * 10)) * 3 : Math.sin(time * 2) * 1;
+    const dir = wren.facing >= 0 ? 1 : -1;
+    // Cloak.
+    context.fillStyle = PALETTE.cloak;
+    context.beginPath();
+    context.moveTo(x - 20, feetY);
+    context.lineTo(x - 14, feetY - 62 + bob);
+    context.quadraticCurveTo(x, feetY - 72 + bob, x + 14, feetY - 62 + bob);
+    context.lineTo(x + 20, feetY);
+    context.closePath();
+    context.fill();
+    context.fillStyle = PALETTE.cloakDark;
+    context.beginPath();
+    context.moveTo(x - 20, feetY);
+    context.lineTo(x - 14, feetY - 62 + bob);
+    context.lineTo(x, feetY);
+    context.closePath();
+    context.fill();
+    // Head and hair.
+    circle(x + dir * 2, feetY - 78 + bob, 13, '#e8c39a');
+    context.fillStyle = '#4a3220';
+    context.beginPath();
+    context.arc(x + dir * 2, feetY - 82 + bob, 13, Math.PI, Math.PI * 2);
+    context.fill();
+    rect(x + dir * 2 - 13, feetY - 84 + bob, 8, 16, '#4a3220');
+    // Red scarf, fluttering.
+    context.fillStyle = PALETTE.scarf;
+    rect(x - 12, feetY - 68 + bob, 24, 7, PALETTE.scarf);
+    context.beginPath();
+    context.moveTo(x - dir * 10, feetY - 64 + bob);
+    context.lineTo(x - dir * 30, feetY - 58 + bob + Math.sin(time * 5) * 3);
+    context.lineTo(x - dir * 10, feetY - 56 + bob);
+    context.closePath();
+    context.fill();
+    // Lantern in hand (unlit until the lamp blazes).
+    circle(x + dir * 22, feetY - 46 + bob, 6, state.lampLit ? '#ffd97a' : '#8a8a7a');
+    rect(x + dir * 18, feetY - 52 + bob, 8, 4, PALETTE.brassDark);
   }
 
   function drawDialogue(dialogue) {
-    const current = dialogue.line();
-    if (current === null) return;
-    // Low and short, over the floorboards only: the lamp glass, the window, Wren and
-    // the cat all stand clear of it, and they are painted over it besides.
-    const panelY = 500;
-    const panelH = 112;
-    ctx.fillStyle = 'rgba(20,16,12,0.93)';
-    roundRect(180, panelY, FIELD.width - 360, panelH, 12);
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.panelEdge;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    const speakerName = current.speaker === 'cat' ? 'Marmalade' : current.speaker === 'wren' ? 'Wren' : '';
-    if (speakerName !== '') {
-      ctx.fillStyle = current.speaker === 'cat' ? PALETTE.catFur : PALETTE.lampGlow;
-      ctx.font = `700 17px ${UI_FONT}`;
-      ctx.fillText(speakerName, 208, panelY + 30);
-    }
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `20px ${FONT}`;
-    const lines = wrapText(ctx, current.text, FIELD.width - 360 - 56);
-    lines.forEach((line, index) => {
-      ctx.fillText(line, 208, panelY + 62 + index * 28);
-    });
-    if (current.done) {
-      const blink = Math.sin(Date.now() / 300) > 0 ? '▼ click to continue' : '';
-      ctx.fillStyle = PALETTE.muted;
-      ctx.font = `13px ${UI_FONT}`;
-      ctx.textAlign = 'right';
-      ctx.fillText(blink, FIELD.width - 208, panelY + panelH - 14);
-      ctx.textAlign = 'left';
+    const line = dialogue.line();
+    if (!line) return;
+    const { x, y, width, height } = DIALOGUE;
+    context.fillStyle = PALETTE.panel;
+    context.fillRect(x, y, width, height);
+    context.strokeStyle = PALETTE.panelLine;
+    context.lineWidth = 2;
+    context.strokeRect(x, y, width, height);
+    text(line.speaker, x + 24, y + 32, 20, PALETTE.dialogueName, 'left', FONT_UI);
+    text(line.text, x + 24, y + 66, 22, PALETTE.text, 'left');
+    if (line.typing) text('▸', x + width - 30, y + height - 16, 18, PALETTE.muted, 'left', FONT_UI);
+    else text('click to continue ▸', x + width - 170, y + height - 16, 14, PALETTE.muted, 'left', FONT_UI);
+  }
+
+  function drawHotspotHints(state, hoverId, time) {
+    const rects = state.hotspotRects;
+    const pulse = 0.55 + Math.sin(time * 4) * 0.35;
+    for (const id of Object.keys(rects)) {
+      const r = rects[id];
+      const cx = r.x + r.width / 2;
+      const cy = r.y - 14;
+      // Pulsing gold star above each hotspot.
+      context.save();
+      context.translate(cx, cy);
+      context.rotate(Math.sin(time * 2 + cx) * 0.15);
+      context.fillStyle = `rgba(242, 201, 76, ${pulse})`;
+      context.beginPath();
+      for (let i = 0; i < 10; i += 1) {
+        const angle = (i * Math.PI) / 5 - Math.PI / 2;
+        const radius = i % 2 === 0 ? 9 : 4;
+        const px = Math.cos(angle) * radius;
+        const py = Math.sin(angle) * radius;
+        if (i === 0) context.moveTo(px, py);
+        else context.lineTo(px, py);
+      }
+      context.closePath();
+      context.fill();
+      context.restore();
+      if (hoverId === id) {
+        context.strokeStyle = PALETTE.gold;
+        context.lineWidth = 3;
+        context.strokeRect(r.x - 4, r.y - 4, r.width + 8, r.height + 8);
+      }
     }
   }
 
-  function drawTitle(state) {
-    ctx.fillStyle = 'rgba(10,14,24,0.72)';
-    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    ctx.textAlign = 'center';
-    ctx.fillStyle = PALETTE.lampGlow;
-    ctx.font = `700 76px ${FONT}`;
-    ctx.fillText('THE LAST LAMP', FIELD.width / 2, 250);
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `italic 26px ${FONT}`;
-    ctx.fillText('A point-and-click tale of one storm, one cat, and one lamp.', FIELD.width / 2, 300);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `18px ${UI_FONT}`;
-    ctx.fillText('Click the room. Talk to the cat. Light the lamp before the ship finds the rocks.', FIELD.width / 2, 348);
-    const pulse = 0.6 + Math.sin(state.time * 3) * 0.4;
-    ctx.fillStyle = `rgba(243,234,216,${pulse})`;
-    ctx.font = `700 24px ${UI_FONT}`;
-    ctx.fillText('— Click to begin —', FIELD.width / 2, 420);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `15px ${UI_FONT}`;
-    ctx.fillText('Mouse to look, take and talk · Number keys pick from your pocket · Tab cycles the hotspots', FIELD.width / 2, 470);
-    ctx.textAlign = 'left';
+  function drawInventory(state) {
+    const { slotSize, slotY, nameBaseline, gap, firstX } = INVENTORY;
+    text('Pocket', firstX, slotY - 8, 15, PALETTE.muted, 'left', FONT_UI);
+    state.inventory.forEach((itemId, index) => {
+      const item = ITEMS[itemId];
+      const x = firstX + 70 + index * (slotSize + gap);
+      const selected = state.selected === itemId;
+      context.fillStyle = selected ? '#3a2f1e' : '#1d1712';
+      context.fillRect(x, slotY, slotSize, slotSize);
+      context.strokeStyle = selected ? PALETTE.gold : PALETTE.stripLine;
+      context.lineWidth = selected ? 3 : 2;
+      context.strokeRect(x, slotY, slotSize, slotSize);
+      drawItemIcon(itemId, x + slotSize / 2, slotY + slotSize / 2);
+      text(item.name, x + slotSize / 2, nameBaseline, 13, selected ? PALETTE.gold : PALETTE.text, 'center', FONT_UI);
+      text(String(index + 1), x + 8, slotY + 16, 12, PALETTE.muted, 'left', FONT_UI);
+    });
+    if (state.inventory.length === 0) {
+      text('empty', firstX + 70, slotY + 34, 16, PALETTE.muted, 'left', FONT_UI);
+    }
+    // Controls hint, right side of the strip.
+    text('Tab cycle · Enter use · 1–5 pocket · ← → walk · Esc cancel · M mute', FIELD.width - 24, nameBaseline, 14, PALETTE.muted, 'right', FONT_UI);
+  }
+
+  function drawItemIcon(itemId, cx, cy) {
+    if (itemId === 'matchbox') {
+      rect(cx - 14, cy - 9, 28, 18, '#a03a2a');
+      rect(cx - 14, cy - 9, 28, 5, '#c0392b');
+      rect(cx - 10, cy + 2, 4, 12, '#f2c94c');
+      rect(cx - 2, cy + 2, 4, 12, '#f2c94c');
+      rect(cx + 6, cy + 2, 4, 12, '#f2c94c');
+    } else if (itemId === 'fish') {
+      context.fillStyle = '#c9a86a';
+      context.beginPath();
+      context.ellipse(cx, cy, 14, 7, 0, 0, Math.PI * 2);
+      context.fill();
+      context.beginPath();
+      context.moveTo(cx + 13, cy);
+      context.lineTo(cx + 22, cy - 7);
+      context.lineTo(cx + 22, cy + 7);
+      context.closePath();
+      context.fill();
+      circle(cx - 8, cy - 2, 1.8, '#2b1a10');
+    } else if (itemId === 'oilcan') {
+      rect(cx - 12, cy - 6, 22, 14, PALETTE.brassDark);
+      rect(cx - 14, cy - 10, 18, 5, PALETTE.brass);
+      context.beginPath();
+      context.moveTo(cx + 10, cy - 2);
+      context.lineTo(cx + 20, cy - 10);
+      context.lineTo(cx + 22, cy - 5);
+      context.lineTo(cx + 12, cy + 2);
+      context.closePath();
+      context.fillStyle = PALETTE.brass;
+      context.fill();
+    } else if (itemId === 'key') {
+      circle(cx - 8, cy, 7, PALETTE.brass);
+      circle(cx - 8, cy, 3, '#1d1712');
+      rect(cx - 2, cy - 2, 16, 4, PALETTE.brass);
+      rect(cx + 8, cy - 2, 4, 7, PALETTE.brass);
+      rect(cx + 13, cy - 2, 4, 7, PALETTE.brass);
+    } else if (itemId === 'wick') {
+      rect(cx - 4, cy - 14, 8, 28, '#e8ddc0');
+      rect(cx - 4, cy - 14, 8, 4, PALETTE.brass);
+    }
+  }
+
+  function drawCursorTag(state, mouse, hoverId) {
+    if (!mouse || mouse.x < 0) return;
+    let label = null;
+    if (state.selected) {
+      const item = ITEMS[state.selected];
+      if (hoverId) label = `Use ${item.name} on ${state.hotspotRects[hoverId].label}`;
+      else label = item.name;
+    } else if (hoverId) {
+      const hot = state.hotspotRects[hoverId];
+      label = `${hot.verb} ${hot.label}`;
+    }
+    if (!label) return;
+    context.font = `15px ${FONT_UI}`;
+    const width = context.measureText(label).width + 20;
+    const x = Math.min(FIELD.width - width - 8, Math.max(8, mouse.x + 16));
+    const y = Math.min(FIELD.height - 34, mouse.y + 18);
+    context.fillStyle = 'rgba(24, 18, 12, 0.92)';
+    context.fillRect(x, y, width, 26);
+    context.strokeStyle = PALETTE.panelLine;
+    context.lineWidth = 1;
+    context.strokeRect(x, y, width, 26);
+    text(label, x + 10, y + 18, 15, PALETTE.text, 'left', FONT_UI);
+  }
+
+  function drawTitle(state, best) {
+    context.fillStyle = 'rgba(10, 8, 6, 0.72)';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    text('THE LAST LAMP', FIELD.width / 2, 250, 64, PALETTE.gold, 'center');
+    text('A point-and-click adventure', FIELD.width / 2, 300, 24, PALETTE.text, 'center');
+    text('The storm is rising. A ship is lost at sea.', FIELD.width / 2, 340, 20, PALETTE.muted, 'center');
+    text('Light the great lamp before she finds the rocks.', FIELD.width / 2, 372, 20, PALETTE.muted, 'center');
+    text('Click to begin', FIELD.width / 2, 450, 26, PALETTE.text, 'center');
+    text('Click things to look, take and talk · Tab cycles · 1–5 picks a pocket item', FIELD.width / 2, 500, 16, PALETTE.muted, 'center');
+    if (best) text(`Best lighting: ${formatTime(best)}`, FIELD.width / 2, 540, 16, PALETTE.muted, 'center');
+  }
+
+  function formatTime(seconds) {
+    const total = Math.max(0, Math.floor(seconds));
+    const minutes = Math.floor(total / 60);
+    const rest = total % 60;
+    return `${minutes}:${String(rest).padStart(2, '0')}`;
   }
 
   function drawWin(state, best) {
-    // Dawn breaks over the window as the lamp burns.
-    const dawn = ctx.createLinearGradient(0, 0, 0, FIELD.height);
-    dawn.addColorStop(0, 'rgba(255,170,80,0.10)');
-    dawn.addColorStop(1, 'rgba(255,210,130,0.28)');
-    ctx.fillStyle = dawn;
-    ctx.fillRect(0, 0, FIELD.width, FIELD.height);
-    const seconds = state.winTime === null ? 0 : Math.floor(state.winTime);
-    ctx.fillStyle = 'rgba(20,16,12,0.92)';
-    roundRect(300, 210, FIELD.width - 600, 240, 14);
-    ctx.fill();
-    ctx.strokeStyle = PALETTE.brass;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.textAlign = 'center';
-    ctx.fillStyle = PALETTE.lampGlow;
-    ctx.font = `700 44px ${FONT}`;
-    ctx.fillText('The ship turns away.', FIELD.width / 2, 290);
-    ctx.fillStyle = PALETTE.text;
-    ctx.font = `22px ${FONT}`;
-    ctx.fillText(`The lamp burns, the rocks are behind her, and dawn is coming up gold.`, FIELD.width / 2, 340);
-    ctx.fillStyle = PALETTE.muted;
-    ctx.font = `18px ${UI_FONT}`;
-    const bestLine = best !== null && best > 0 && best < seconds ? `Best lighting: ${best}s.` : 'Your first lighting — the coast remembers it.';
-    ctx.fillText(`Lit in ${seconds} seconds · ${state.moves} moves · ${bestLine}`, FIELD.width / 2, 386);
-    ctx.fillStyle = `rgba(243,234,216,${0.6 + Math.sin(state.time * 3) * 0.4})`;
-    ctx.font = `700 20px ${UI_FONT}`;
-    ctx.fillText('— Click to play again —', FIELD.width / 2, 424);
-    ctx.textAlign = 'left';
+    // Dawn wash over the room.
+    context.fillStyle = 'rgba(255, 214, 140, 0.28)';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    context.fillStyle = 'rgba(10, 8, 6, 0.55)';
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    text('The ship turns away.', FIELD.width / 2, 250, 52, PALETTE.gold, 'center');
+    text('The lamp blazes, and the storm loses its prize.', FIELD.width / 2, 300, 22, PALETTE.text, 'center');
+    text(`Time ${formatTime(state.winTime)}  ·  Moves ${state.moves}`, FIELD.width / 2, 350, 22, PALETTE.text, 'center');
+    if (best) text(`Best: ${formatTime(best)}`, FIELD.width / 2, 388, 20, PALETTE.muted, 'center');
+    else text('First lighting — a keeper is made.', FIELD.width / 2, 388, 20, PALETTE.muted, 'center');
+    text('Click to play again', FIELD.width / 2, 450, 24, PALETTE.text, 'center');
   }
 
-  /** Paint one frame: the room, its people, the strip, the words, and the overlays. */
-  function draw(state, screen, dialogue, hover, mouse, best, rects = HOTSPOTS) {
-    resize();
-    ctx.setTransform(scale, 0, 0, scale, offsetX, offsetY);
-    ctx.fillStyle = PALETTE.night;
-    ctx.fillRect(-offsetX / scale, -offsetY / scale, FIELD.width + (offsetX * 2) / scale, FIELD.height + (offsetY * 2) / scale);
+  /** Paint one frame: the room, then dialogue, cat and Wren, hints, inventory and cursor tag. */
+  function draw(state, screen, ui, time) {
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.fillStyle = PALETTE.backdrop;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
     drawWall();
-    drawWindow(state);
+    drawWindow(state, time);
     drawFloor();
     drawBench(state);
     drawCabinet(state);
-    drawLamp(state);
-    drawCushion(state);
-    // The words go down before the living things, so Wren and the cat are never hidden
-    // behind their own dialogue.
-    if (screen === SCREEN_PLAY) drawDialogue(dialogue);
-    drawCat(state);
-    drawWren(state);
-    drawHotspotHints(state, screen === SCREEN_PLAY ? hover : null, rects);
+    drawLamp(state, time);
+    drawCushion(state, time);
+    drawDialogue(ui.dialogue);
+    drawCat(state, time);
+    drawWren(state, time);
+    if (screen === SCREEN_PLAY) drawHotspotHints(state, ui.hoverId, time);
     drawInventory(state);
-    drawCursorTag(mouse, screen === SCREEN_PLAY ? hover : null, state.selectedItem);
-    if (screen === SCREEN_TITLE) drawTitle(state);
-    if (screen === SCREEN_WIN) drawWin(state, best);
+    if (screen === SCREEN_PLAY) drawCursorTag(state, ui.mouse, ui.hoverId);
+    if (screen === SCREEN_TITLE) drawTitle(state, ui.best);
+    else if (screen === SCREEN_WIN) drawWin(state, ui.best);
   }
 
-  return { draw, resize, toLogical, toClient, drawItemIcon };
+  resize();
+  window.addEventListener('resize', resize);
+  return { draw, toLogical, toClient, formatTime };
 }

@@ -1,98 +1,112 @@
-// Input: the mouse and the keyboard, speaking the world's language. A click on a
-// hotspot tells the world to act there; a click on a pocket slot selects that object;
-// Tab cycles the hotspots so the whole game plays from the keyboard, Enter uses the
-// highlighted one, and the number keys pick from the pocket. The hovered hotspot and
-// the mouse position are kept for the renderer, so the cursor always says what will
-// answer back.
+// Mouse and keyboard input for a point-and-click game. Clicks land on hotspots (via a
+// rect provider, so the cat's moving rect is honoured) or on pocket slots; Tab cycles
+// hotspots, Enter uses the highlighted one, 1-5 select pocket items, arrows walk Wren,
+// Esc cancels a selection, M mutes. One-shot presses are queued and taken once by the
+// loop, so a press between two frames is never lost and never counted twice.
 
-import { FIELD, HOTSPOTS, INVENTORY } from './config.js';
-import { HOTSPOT_ORDER } from './world.js';
+import { HOTSPOT_ORDER, INVENTORY } from './config.js';
 
-export function createInput(canvas, toLogical, rectProvider = () => HOTSPOTS) {
-  let mouse = null;
+export const ACTION_NONE = 0;
+
+export function createInput(canvas, hooks) {
+  let mouse = { x: -1, y: -1 };
   let hoverId = null;
-  let tabIndex = -1;
-  const listeners = { click: [], key: [], move: [] };
+  let highlightId = null;
+  let clickQueue = [];
+  let keyQueue = [];
 
-  function on(event, fn) {
-    listeners[event].push(fn);
+  function logicalFromEvent(event) {
+    const rect = canvas.getBoundingClientRect();
+    return hooks.toLogical(event.clientX - rect.left, event.clientY - rect.top);
   }
 
-  function emit(event, value) {
-    for (const fn of listeners[event]) fn(value);
-  }
-
+  /** Which hotspot (if any) the logical point falls in, using the dynamic rects. */
   function hotspotAt(point) {
-    const rects = rectProvider();
+    const rects = hooks.rects();
     for (const id of HOTSPOT_ORDER) {
-      const box = rects[id];
-      if (point.x >= box.x && point.x <= box.x + box.w && point.y >= box.y && point.y <= box.y + box.h) return id;
+      const r = rects[id];
+      if (!r) continue;
+      if (point.x >= r.x && point.x <= r.x + r.width && point.y >= r.y && point.y <= r.y + r.height) return id;
     }
     return null;
   }
 
+  /** Which pocket slot (if any) the logical point falls in; -1 when none. */
   function slotAt(point) {
-    const bar = INVENTORY;
-    if (point.y < bar.barY + 10 || point.y > bar.barY + 10 + bar.slotSize) return -1;
-    const x = point.x - (bar.firstSlotX + 84);
-    if (x < 0) return -1;
-    const index = Math.floor(x / (bar.slotSize + bar.slotGap));
-    if (x - index * (bar.slotSize + bar.slotGap) > bar.slotSize) return -1;
-    return index;
+    const { slotSize, slotY, gap, firstX } = INVENTORY;
+    if (point.y < slotY || point.y > slotY + slotSize) return -1;
+    for (let index = 0; index < hooks.inventoryCount(); index += 1) {
+      const x = firstX + 70 + index * (slotSize + gap);
+      if (point.x >= x && point.x <= x + slotSize) return index;
+    }
+    return -1;
+  }
+
+  function setHoverId(id) {
+    hoverId = id;
   }
 
   function updateHover(point) {
     mouse = point;
     hoverId = hotspotAt(point);
-    emit('move', { mouse, hoverId });
+    if (slotAt(point) !== -1) hoverId = null;
   }
 
-  function attach() {
-    canvas.addEventListener('mousemove', (event) => {
-      updateHover(toLogical(event));
-    });
-    canvas.addEventListener('mouseleave', () => {
-      mouse = null;
-      hoverId = null;
-      emit('move', { mouse, hoverId });
-    });
-    canvas.addEventListener('click', (event) => {
-      const point = toLogical(event);
-      const slot = slotAt(point);
-      if (slot >= 0) {
-        emit('click', { kind: 'slot', index: slot, point });
-        return;
-      }
-      const id = hotspotAt(point);
-      if (id !== null) emit('click', { kind: 'hotspot', id, point });
-      else emit('click', { kind: 'scene', point });
-    });
-    window.addEventListener('keydown', (event) => {
-      emit('key', event);
-    });
-  }
+  canvas.addEventListener('mousemove', (event) => {
+    updateHover(logicalFromEvent(event));
+  });
+  canvas.addEventListener('pointerdown', (event) => {
+    const point = logicalFromEvent(event);
+    mouse = point;
+    const slot = slotAt(point);
+    if (slot !== -1) {
+      clickQueue.push({ kind: 'slot', index: slot });
+      return;
+    }
+    clickQueue.push({ kind: 'hotspot', id: hotspotAt(point), point });
+  });
 
-  /** The hotspot Tab has highlighted, for the keyboard player. */
-  function tabbedHotspot() {
-    return tabIndex >= 0 ? HOTSPOT_ORDER[tabIndex % HOTSPOT_ORDER.length] : null;
-  }
-
-  function cycleTab() {
-    tabIndex = (tabIndex + 1) % HOTSPOT_ORDER.length;
-    return HOTSPOT_ORDER[tabIndex];
-  }
-
-  /** Highlight a hotspot from the keyboard (Tab), so the player can see it. */
-  function setHoverId(id) {
-    hoverId = id;
-    emit('move', { mouse, hoverId });
-  }
+  window.addEventListener('keydown', (event) => {
+    if (event.code === 'Tab') {
+      event.preventDefault();
+      const at = highlightId === null ? -1 : HOTSPOT_ORDER.indexOf(highlightId);
+      highlightId = HOTSPOT_ORDER[(at + 1) % HOTSPOT_ORDER.length];
+      hoverId = highlightId;
+      keyQueue.push({ kind: 'tab', id: highlightId });
+    } else if (event.code === 'Enter') {
+      event.preventDefault();
+      if (!event.repeat) keyQueue.push({ kind: 'enter', id: highlightId });
+    } else if (event.code === 'Escape') {
+      if (!event.repeat) keyQueue.push({ kind: 'escape' });
+    } else if (event.code === 'KeyM') {
+      if (!event.repeat) keyQueue.push({ kind: 'mute' });
+    } else if (event.code === 'ArrowLeft' || event.code === 'KeyA') {
+      event.preventDefault();
+      if (!event.repeat) keyQueue.push({ kind: 'walk', direction: -1 });
+    } else if (event.code === 'ArrowRight' || event.code === 'KeyD') {
+      event.preventDefault();
+      if (!event.repeat) keyQueue.push({ kind: 'walk', direction: 1 });
+    } else if (/^Digit[1-5]$/.test(event.code)) {
+      if (!event.repeat) keyQueue.push({ kind: 'select', index: Number(event.code.slice(5)) - 1 });
+    }
+  });
 
   return {
-    attach, on, hotspotAt, slotAt, updateHover,
     mouse: () => mouse,
     hoverId: () => hoverId,
-    tabbedHotspot, cycleTab, setHoverId,
-    inField: (point) => point.x >= 0 && point.x <= FIELD.width && point.y >= 0 && point.y <= FIELD.height,
+    highlightId: () => highlightId,
+    setHoverId,
+    hotspotAt,
+    slotAt,
+    takeClicks() {
+      const taken = clickQueue;
+      clickQueue = [];
+      return taken;
+    },
+    takeKeys() {
+      const taken = keyQueue;
+      keyQueue = [];
+      return taken;
+    },
   };
 }

@@ -1,15 +1,18 @@
-// A small seeded random number generator, so a screenshot seed always paints the same
-// rain, the same lightning and the same waves.
+// A small seeded random number generator (mulberry32): the same seed gives the same game,
+// which is what makes the screenshot scenes repeatable.
 
 export function createRandom(seed) {
-  let value = seed >>> 0;
+  let a = seed | 0;
   return function random() {
-    value = (value * 1664525 + 1013904223) >>> 0;
-    return value / 4294967296;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-/** A deterministic pick from an array, using the seeded generator. */
-export function pick(random, array) {
-  return array[Math.floor(random() * array.length)];
+/** Pick one element of `items` using `random`, or null when the list is empty. */
+export function pick(random, items) {
+  if (items.length === 0) return null;
+  return items[Math.floor(random() * items.length)];
 }

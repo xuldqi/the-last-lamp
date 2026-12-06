@@ -1,9 +1,12 @@
-// The Last Lamp — a best-point-and-click-game-20261206-2000 entry (Node 22, standard
-// library only). The game is this directory's game/ folder: plain static files a desktop
-// browser loads offline (game/index.html and its ES modules, no library, no network
-// request). This program hands it in: it copies game/ and screenshots/ from beside this
-// file to /output and writes /output/dossier.json, the summary the judge reads, with the
-// vendored make.fun library.
+// The Last Lamp — an original single-scene point-and-click adventure, 1280x720 logical
+// canvas, all art drawn in code (no image/audio/font files), sounds synthesised with the
+// Web Audio API, zero network requests.
+//
+// Story: Wren, a young lighthouse keeper (blue cloak, red scarf), must light the great
+// lamp before a ship finds the rocks in the storm. Marmalade, an orange cat, guards her
+// cushion. Puzzle chain: take the oil can from the workbench and oil the lamp; feed the
+// cat your dried fish so she hops off her cushion, revealing a brass key; use the key
+// on the brass cabinet and take the fresh wick; fit the wick, then strike a match.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:

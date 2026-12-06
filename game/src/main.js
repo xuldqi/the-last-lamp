@@ -2,16 +2,13 @@
 // steps (several in a slow frame, none in a fast one), and the renderer paints what is
 // there. The game moves between three screens: title, play and win.
 //
-// ?seed=N fixes the rain, the lightning and the waves. ?shot=start|play|puzzle|end
-// (with &seed=N) stages that scene instead of running the loop, paints it twice and
-// sets window.__shotReady for a screenshot. ?selftest=1 plays the whole game through
-// with real clicks and writes its report into #selftest-report.
-
+// ?seed=N fixes the random pattern. ?shot=start|play|puzzle|end (with &seed=N) stages
+// that scene instead of running the loop, paints it twice and sets window.__shotReady
+// for a screenshot. ?selftest=1 runs the self-test instead.
 import { BEST_KEY, STEP } from './config.js';
 import { createRandom } from './random.js';
 import { createAudio } from './audio.js';
-import { createDialogue } from './dialogue.js';
-import { createWorld, hotspotRects } from './world.js';
+import { createWorld, EVENT_LAMP, EVENT_PAGE, EVENT_PICKUP, EVENT_PURR } from './world.js';
 import { createInput } from './input.js';
 import { createRenderer, SCREEN_PLAY, SCREEN_TITLE, SCREEN_WIN } from './render.js';
 import { stageShot } from './shots.js';
@@ -19,11 +16,6 @@ import { runSelfTest } from './selftest.js';
 
 /** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
 const MAX_FRAME = 0.25;
-
-window.__errors = [];
-window.addEventListener('error', (event) => {
-  window.__errors.push(String(event.message || event.error || 'unknown error'));
-});
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
@@ -33,12 +25,14 @@ const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() 
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
-const reportEl = document.getElementById('selftest-report');
 const world = createWorld(createRandom(seed));
-const dialogue = createDialogue();
-const audio = createAudio();
 const renderer = createRenderer(canvas);
-const input = createInput(canvas, renderer.toLogical, () => hotspotRects(world.state));
+const audio = createAudio();
+const input = createInput(canvas, {
+  toLogical: (x, y) => renderer.toLogical(x, y),
+  rects: () => world.hotspotRects(),
+  inventoryCount: () => world.state.inventory.length,
+});
 
 function readBest() {
   try {
@@ -56,11 +50,24 @@ function saveBest(value) {
   }
 }
 
+/** Play the sounds for the events a world step (or action) returned. */
+function playEvents(events) {
+  if (events & EVENT_PICKUP) audio.pickup();
+  if (events & EVENT_PURR) audio.purr();
+  if (events & EVENT_PAGE) audio.pageTurn();
+  if (events & EVENT_LAMP) audio.lampLights();
+}
+
 function runShot(name) {
-  const scene = stageShot(name, world, dialogue, audio);
+  const scene = stageShot(name, world);
+  // Shot mode never runs the loop, so the typewriter would sit at zero characters:
+  // finish typing the staged line before painting.
+  world.dialogue.step(30);
+  world.state.hotspotRects = world.hotspotRects();
+  const ui = { dialogue: world.dialogue, hoverId: null, mouse: { x: -1, y: -1 }, best: scene.best };
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, dialogue, input.hoverId(), input.mouse(), null, hotspotRects(world.state));
+    renderer.draw(world.state, scene.screen, ui, 0);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -73,6 +80,7 @@ function runGame() {
   let best = readBest();
   let accumulator = 0;
   let last = performance.now();
+  let time = 0;
 
   // Screen readers (and anyone watching the page's text) hear the screen changes.
   function announce(message) {
@@ -80,149 +88,138 @@ function runGame() {
   }
 
   function startGame() {
-    world.reset();
-    dialogue.clear();
-    accumulator = 0;
+    world.begin();
     screen = SCREEN_PLAY;
-    world.begin(dialogue);
-    announce('Playing. Light the lamp before the ship finds the rocks.');
+    audio.startStorm();
+    announce('Playing. The storm is rising. Light the great lamp before the ship finds the rocks.');
   }
 
   function endGame() {
     screen = SCREEN_WIN;
-    const seconds = world.state.winTime === null ? 0 : Math.floor(world.state.winTime);
-    if (best === 0 || seconds < best) {
-      best = seconds;
+    if (best === 0 || world.state.winTime < best) {
+      best = Math.floor(world.state.winTime);
       saveBest(best);
     }
-    announce(`The lamp is lit. The ship turns away. Lit in ${seconds} seconds.`);
+    announce(`The lamp is lit. The ship turns away. Time ${renderer.formatTime(world.state.winTime)}, ${world.state.moves} moves.`);
   }
 
-  function handleClick(click) {
-    audio.startStorm();
+  // Clicks and keys are buffered and handled one per frame: a double-click must never
+  // skip through a dialogue line AND act on the world behind it in the same frame.
+  let clickBuffer = [];
+  let keyBuffer = [];
+
+  function handleClicks() {
+    clickBuffer.push(...input.takeClicks());
+    const click = clickBuffer.shift();
+    if (!click) return;
+    window.__lastClick = { kind: click.kind, id: click.id || null, index: click.index ?? null, point: click.point || null };
+    audio.click();
     if (screen === SCREEN_TITLE) {
-      audio.click();
       startGame();
       return;
     }
     if (screen === SCREEN_WIN) {
-      audio.click();
       startGame();
       return;
     }
-    // A line showing is finished (or advanced) by any click first.
-    if (dialogue.active()) {
-      audio.pageTurn();
-      dialogue.advance();
+    if (world.dialogue.active()) {
+      world.dialogue.advance();
       return;
     }
     if (click.kind === 'slot') {
       const item = world.state.inventory[click.index];
-      if (item !== undefined) {
-        audio.click();
-        world.state.selectedItem = world.state.selectedItem === item ? null : item;
-      }
+      if (item) world.state.selected = world.state.selected === item ? null : item;
       return;
     }
-    if (click.kind === 'hotspot') {
-      audio.click();
-      world.actOn(click.id, dialogue, audio);
-      return;
+    if (click.id) {
+      if (world.state.selected) world.useItemOn(world.state.selected, click.id);
+      else world.actOn(click.id);
+    } else if (click.point) {
+      // An empty click walks Wren to that spot on the floor.
+      if (click.point.y >= 560 && click.point.y <= 620) world.walkTo(click.point.x);
     }
-    // A click on empty floor walks Wren there.
-    world.walkTo(click.point.x, null);
   }
 
-  function handleKey(event) {
-    if (event.key === 'Tab') {
-      event.preventDefault();
-      if (screen !== SCREEN_PLAY) return;
-      const id = input.cycleTab();
-      input.setHoverId(id);
-      announce(`Hotspot: ${id}. Press Enter to use it.`);
-      return;
-    }
-    if (event.key === 'm' || event.key === 'M') {
+  function handleKeys() {
+    keyBuffer.push(...input.takeKeys());
+    const key = keyBuffer.shift();
+    if (!key) return;
+    if (key.kind === 'mute') {
       const muted = audio.toggleMute();
-      announce(muted ? 'Sound off.' : 'Sound on.');
-      return;
-    }
-    if (screen === SCREEN_TITLE || screen === SCREEN_WIN) {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        audio.click();
+      announce(muted ? 'Muted.' : 'Sound on.');
+    } else if (key.kind === 'escape') {
+      world.state.selected = null;
+    } else if (key.kind === 'walk') {
+      if (screen === SCREEN_PLAY && !world.dialogue.active()) {
+        world.walkTo(world.state.wren.x + key.direction * 140);
+      }
+    } else if (key.kind === 'select') {
+      const item = world.state.inventory[key.index];
+      if (item && screen === SCREEN_PLAY) {
+        world.state.selected = world.state.selected === item ? null : item;
+      }
+    } else if (key.kind === 'enter') {
+      if (screen === SCREEN_TITLE || screen === SCREEN_WIN) {
         startGame();
+      } else if (world.dialogue.active()) {
+        world.dialogue.advance();
+      } else if (key.id) {
+        if (world.state.selected) world.useItemOn(world.state.selected, key.id);
+        else world.actOn(key.id);
       }
-      return;
-    }
-    if (dialogue.active()) {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        dialogue.advance();
-      } else if (event.key === 'Escape') {
-        dialogue.clear();
-      }
-      return;
-    }
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      const tabbed = input.tabbedHotspot();
-      if (tabbed !== null) world.actOn(tabbed, dialogue, audio);
-      return;
-    }
-    if (event.key === 'Escape') {
-      world.state.selectedItem = null;
-      return;
-    }
-    const digit = Number.parseInt(event.key, 10);
-    if (digit >= 1 && digit <= 9) {
-      const item = world.state.inventory[digit - 1];
-      if (item !== undefined) world.state.selectedItem = world.state.selectedItem === item ? null : item;
-      return;
-    }
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      const direction = event.key === 'ArrowLeft' ? -1 : 1;
-      world.walkTo(world.state.wrenX + direction * 120, null);
     }
   }
-
-  input.on('click', handleClick);
-  input.on('key', handleKey);
-  input.attach();
 
   function step() {
-    world.step(STEP);
-    dialogue.step();
-    if (screen === SCREEN_PLAY && world.state.won && !dialogue.active()) endGame();
+    const events = world.step(STEP);
+    playEvents(events);
+    if (world.state.won && screen === SCREEN_PLAY) endGame();
   }
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY || screen === SCREEN_WIN) {
-      while (accumulator >= STEP) {
+    time += dt;
+    accumulator += dt;
+    handleClicks();
+    handleKeys();
+    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
+      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
         step();
         accumulator -= STEP;
       }
     } else {
       accumulator = 0;
     }
-    renderer.draw(world.state, screen, dialogue, input.hoverId(), input.mouse(), best, hotspotRects(world.state));
+    world.state.hotspotRects = world.hotspotRects();
+    renderer.draw(world.state, screen, {
+      dialogue: world.dialogue,
+      hoverId: input.hoverId(),
+      mouse: input.mouse(),
+      best,
+    }, time);
   }
 
-  // Leaving the tab pauses nothing — the storm keeps its own time — but the loop drops
-  // long stalls rather than replaying them, so Wren never teleports.
-  announce('The Last Lamp. Press Space or click to begin.');
+  announce('The Last Lamp. A point-and-click adventure. Click to begin.');
   requestAnimationFrame(frame);
 
-  // The self-test drives the same loop by hand, one fixed step at a time.
-  return { step, screen: () => screen, startGame };
+  return {
+    world,
+    input,
+    canvas,
+    audio,
+    renderer,
+    screen: () => screen,
+  };
 }
 
-if (shot) runShot(shot);
-else if (selftest) {
-  const api = runGame();
-  runSelfTest(world, dialogue, audio, input, renderer, canvas, reportEl, api);
-} else runGame();
+if (shot) {
+  runShot(shot);
+} else {
+  const game = runGame();
+  if (selftest) {
+    // Let the loop paint once before the self-test starts clicking.
+    setTimeout(() => runSelfTest(game), 300);
+  }
+}

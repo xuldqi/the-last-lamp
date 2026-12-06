@@ -1,124 +1,170 @@
-// Every sound the game makes is synthesised with the Web Audio API: no audio files are
-// loaded, so the game plays with zero network requests. A soft click, a pickup pluck, a
-// page-turn rustle for dialogue, a purr for the cat, and a warm arpeggio when the lamp
-// catches. M toggles mute.
+// All sound is synthesised with the Web Audio API: no audio files, no network requests.
+// A looped storm rumble (filtered noise) runs under play; short blips mark clicks, pickups,
+// page turns, the cat's purr and the lamp lighting. M toggles mute.
 
 export function createAudio() {
   let context = null;
+  let master = null;
+  let storm = null;
   let muted = false;
-  let stormNodes = null;
 
   function ensure() {
-    if (context === null) {
+    if (context !== null) return true;
+    try {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
-      if (!AudioContext) return null;
+      if (!AudioContext) return false;
       context = new AudioContext();
+      master = context.createGain();
+      master.gain.value = muted ? 0 : 0.5;
+      master.connect(context.destination);
+    } catch {
+      return false;
     }
-    if (context.state === 'suspended') context.resume();
-    return context;
+    return true;
   }
 
-  /** A short sine blip that slides from `from` to `to` hertz over `seconds`. */
-  function blip(from, to, seconds, gainValue, when = 0) {
-    const ctx = ensure();
-    if (ctx === null || muted) return;
-    const t = ctx.currentTime + when;
-    const oscillator = ctx.createOscillator();
-    const gain = ctx.createGain();
-    oscillator.type = 'sine';
-    oscillator.frequency.setValueAtTime(from, t);
-    oscillator.frequency.exponentialRampToValueAtTime(Math.max(to, 1), t + seconds);
-    gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(gainValue, t + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
-    oscillator.connect(gain).connect(ctx.destination);
-    oscillator.start(t);
-    oscillator.stop(t + seconds + 0.05);
+  function resume() {
+    if (context && context.state === 'suspended') context.resume().catch(() => {});
+  }
+
+  /** A short oscillator blip: frequency slides from `from` to `to` over `seconds`. */
+  function blip(from, to, seconds, type, volume) {
+    if (!ensure()) return;
+    resume();
+    const now = context.currentTime;
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(1, to), now + seconds);
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + seconds);
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(now);
+    osc.stop(now + seconds + 0.02);
+  }
+
+  /** A short burst of filtered noise (rain patter, a match strike). */
+  function noiseBurst(seconds, filterFreq, volume) {
+    if (!ensure()) return;
+    resume();
+    const length = Math.max(1, Math.floor(context.sampleRate * seconds));
+    const buffer = context.createBuffer(1, length, context.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i += 1) data[i] = Math.random() * 2 - 1;
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    const filter = context.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = filterFreq;
+    const gain = context.createGain();
+    const now = context.currentTime;
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + seconds);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(master);
+    source.start(now);
   }
 
   function click() {
-    blip(660, 520, 0.07, 0.08);
+    blip(660, 520, 0.07, 'triangle', 0.18);
   }
 
   function pickup() {
-    blip(520, 780, 0.09, 0.1);
-    blip(780, 1040, 0.12, 0.08, 0.07);
+    blip(520, 880, 0.12, 'sine', 0.22);
+    blip(880, 1170, 0.1, 'sine', 0.14);
   }
 
   function pageTurn() {
-    const ctx = ensure();
-    if (ctx === null || muted) return;
-    const t = ctx.currentTime;
-    const buffer = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.12), ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < data.length; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length) * 0.12;
-    const source = ctx.createBufferSource();
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1800;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.5;
-    source.buffer = buffer;
-    source.connect(filter).connect(gain).connect(ctx.destination);
-    source.start(t);
+    noiseBurst(0.16, 1800, 0.12);
   }
 
-  /** Marmalade's purr: two low oscillators beating slowly against each other. */
+  /** The cat's purr: a low pulsing hum for about a second. */
   function purr() {
-    const ctx = ensure();
-    if (ctx === null || muted) return;
-    const t = ctx.currentTime;
-    for (const [freq, when] of [[52, 0], [55, 0.05]]) {
-      const oscillator = ctx.createOscillator();
-      const gain = ctx.createGain();
-      oscillator.type = 'triangle';
-      oscillator.frequency.value = freq;
-      gain.gain.setValueAtTime(0, t + when);
-      gain.gain.linearRampToValueAtTime(0.12, t + when + 0.15);
-      gain.gain.linearRampToValueAtTime(0, t + when + 1.1);
-      oscillator.connect(gain).connect(ctx.destination);
-      oscillator.start(t + when);
-      oscillator.stop(t + when + 1.2);
-    }
+    if (!ensure()) return;
+    resume();
+    const now = context.currentTime;
+    const osc = context.createOscillator();
+    const gain = context.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 52;
+    const lfo = context.createOscillator();
+    lfo.frequency.value = 24;
+    const lfoGain = context.createGain();
+    lfoGain.gain.value = 0.05;
+    lfo.connect(lfoGain);
+    lfoGain.connect(gain.gain);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.setValueAtTime(0.09, now + 0.9);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.1);
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 1.15);
+    lfo.stop(now + 1.15);
   }
 
-  /** The lamp catching: a rising arpeggio over a warm low chord. */
+  /** The lamp lighting: a rising swell with a bright chime on top. */
   function lampLights() {
-    [392, 494, 587, 784].forEach((freq, index) => blip(freq, freq, 0.5, 0.09, index * 0.12));
-    blip(196, 196, 1.2, 0.07, 0.1);
-    blip(262, 262, 1.2, 0.05, 0.1);
+    blip(180, 720, 0.9, 'sine', 0.25);
+    blip(540, 1080, 0.7, 'triangle', 0.12);
+    noiseBurst(0.25, 3200, 0.1);
   }
 
-  /** A low, looped storm rumble under the scene; started once, on the first click. */
+  /** Start the looped storm rumble: brown-ish noise through a low-pass filter, slowly breathing. */
   function startStorm() {
-    const ctx = ensure();
-    if (ctx === null || stormNodes !== null) return;
-    const length = ctx.sampleRate * 2;
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    if (!ensure() || storm !== null) return;
+    resume();
+    const length = context.sampleRate * 2;
+    const buffer = context.createBuffer(1, length, context.sampleRate);
     const data = buffer.getChannelData(0);
     let last = 0;
     for (let i = 0; i < length; i += 1) {
-      last = last * 0.96 + (Math.random() * 2 - 1) * 0.04;
-      data[i] = last * 2.2;
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.02 * white) / 1.02;
+      data[i] = last * 3.5;
     }
-    const source = ctx.createBufferSource();
+    const source = context.createBufferSource();
     source.buffer = buffer;
     source.loop = true;
-    const filter = ctx.createBiquadFilter();
+    const filter = context.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.value = 220;
-    const gain = ctx.createGain();
-    gain.gain.value = muted ? 0 : 0.05;
-    source.connect(filter).connect(gain).connect(ctx.destination);
+    filter.frequency.value = 320;
+    const gain = context.createGain();
+    gain.gain.value = 0.12;
+    const lfo = context.createOscillator();
+    lfo.frequency.value = 0.07;
+    const lfoGain = context.createGain();
+    lfoGain.gain.value = 0.05;
+    lfo.connect(lfoGain);
+    lfoGain.connect(gain.gain);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(master);
     source.start();
-    stormNodes = { gain };
+    lfo.start();
+    storm = { source, lfo };
+  }
+
+  function stopStorm() {
+    if (storm === null) return;
+    try {
+      storm.source.stop();
+      storm.lfo.stop();
+    } catch {
+      // Already stopped.
+    }
+    storm = null;
   }
 
   function toggleMute() {
     muted = !muted;
-    if (stormNodes !== null) stormNodes.gain.gain.value = muted ? 0 : 0.05;
+    if (master) master.gain.value = muted ? 0 : 0.5;
     return muted;
   }
 
-  return { click, pickup, pageTurn, purr, lampLights, startStorm, toggleMute, isMuted: () => muted };
+  return { click, pickup, pageTurn, purr, lampLights, startStorm, stopStorm, toggleMute, isMuted: () => muted };
 }
